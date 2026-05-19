@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# ships: list every worktree of the current repo.
+set -euo pipefail
+exec git worktree list "$@"

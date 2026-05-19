@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# ship: open or create a per-task git worktree inside a tmux session.
+#
+# Usage:
+#   ship              # creates/attaches worktree 'claude'
+#   ship NAME         # creates/attaches worktree NAME
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" ]]; then
+  echo "ship-worktree 0.1.0"
+  exit 0
+fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+SHIP_BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+source "$SHIP_BIN_DIR/../lib/common.sh"
+
+name="${1:-claude}"
+ship_check_deps git tmux
+
+main_repo="$(ship_main_repo)" || { echo "ship: not in a git repository" >&2; exit 1; }
+cd "$main_repo"
+
+session="$(ship_session_name "$main_repo" "$name")"
+
+if tmux has-session -t "$session" 2>/dev/null; then
+  exec tmux attach -t "$session"
+fi
+
+# Existing worktree on a branch matching $name?
+existing_wt="$(git worktree list --porcelain | awk -v n="$name" '
+  /^worktree / { path=substr($0, 10) }
+  /^branch / { if ($0 == "branch refs/heads/" n) { print path; exit } }
+')"
+
+spawn="${SHIP_SPAWN:-bash}"
+
+if [[ -n "$existing_wt" && -d "$existing_wt" ]]; then
+  exec tmux new -s "$session" "cd '$existing_wt' && $spawn"
+fi
+
+base="${SHIP_BASE_BRANCH:-main}"
+remote="${SHIP_REMOTE:-origin}"
+
+if ! git fetch "$remote" "$base"; then
+  echo "ship: could not fetch $remote/$base — refusing to create a worktree from stale state" >&2
+  exit 1
+fi
+
+wt="$(ship_worktree_dir "$main_repo")/$name"
+mkdir -p "$(dirname "$wt")"
+
+if [[ -e "$wt" ]]; then
+  existing_branch="$(git -C "$wt" branch --show-current 2>/dev/null || true)"
+  printf "ship: worktree at %s already exists" "$wt"
+  [[ -n "$existing_branch" ]] && printf " on branch '%s'" "$existing_branch"
+  printf "\n  (u)se it / (r)eplace with fresh off %s/%s / (c)ancel? " "$remote" "$base"
+  read -r choice
+  case "$choice" in
+    u|U)
+      exec tmux new -s "$session" "cd '$wt' && $spawn"
+      ;;
+    r|R)
+      git worktree remove -f "$wt" 2>/dev/null || rm -rf "$wt"
+      [[ -n "$existing_branch" ]] && git branch -D "$existing_branch" 2>/dev/null || true
+      git branch -D "$name" 2>/dev/null || true
+      tmux kill-session -t "$session" 2>/dev/null || true
+      ;;
+    *)
+      echo "ship: cancelled"
+      exit 1
+      ;;
+  esac
+fi
+
+if git show-ref --verify --quiet "refs/heads/$name"; then
+  git worktree add "$wt" "$name" >/dev/null
+else
+  git worktree add -b "$name" "$wt" "$remote/$base" >/dev/null
+fi
+
+exec tmux new -s "$session" "cd '$wt' && $spawn"

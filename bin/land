@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# land: remove a ship-created worktree, its branch, and its tmux session.
+#
+# Usage:
+#   land             # if inside a worktree, remove it; else interactive picker
+#   land NAME        # remove worktree by name
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" ]]; then
+  echo "ship-worktree 0.1.0"
+  exit 0
+fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+SHIP_BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+source "$SHIP_BIN_DIR/../lib/common.sh"
+
+target="${1:-}"
+ship_check_deps git tmux
+
+main_repo="$(ship_main_repo)" || { echo "land: not in a git repository" >&2; exit 1; }
+here="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+cd "$main_repo"
+
+worktrees=()
+while IFS= read -r p; do
+  [[ "$p" != "$main_repo" ]] && worktrees+=("$p")
+done < <(git worktree list --porcelain | awk '/^worktree / {print $2}')
+
+if [[ ${#worktrees[@]} -eq 0 ]]; then
+  echo "No worktrees to remove."
+  exit 0
+fi
+
+pick=""
+if [[ -n "$target" ]]; then
+  for wt in "${worktrees[@]}"; do
+    [[ "${wt##*/}" == "$target" ]] && pick="$wt" && break
+  done
+  if [[ -z "$pick" ]]; then
+    echo "No worktree named '$target'" >&2
+    exit 1
+  fi
+elif [[ -n "$here" && "$here" != "$main_repo" ]]; then
+  for wt in "${worktrees[@]}"; do
+    [[ "$wt" == "$here" ]] && pick="$wt" && break
+  done
+fi
+
+if [[ -z "$pick" ]]; then
+  echo "Select a worktree to remove:"
+  select wt in "${worktrees[@]}" "cancel"; do
+    [[ -z "$wt" || "$wt" == "cancel" ]] && exit 0
+    pick="$wt"; break
+  done
+fi
+
+name="${pick##*/}"
+if ! git worktree remove "$pick" 2>/dev/null; then
+  printf "Uncommitted changes in %s. Force? [y/N] " "$name"
+  read -r yn
+  [[ "$yn" =~ ^[Yy] ]] || exit 1
+  git worktree remove -f "$pick"
+fi
+git branch -D "worktree-$name" 2>/dev/null || true
+git branch -D "$name" 2>/dev/null || true
+session="$(ship_session_name "$main_repo" "$name")"
+tmux kill-session -t "$session" 2>/dev/null || true
+echo "✓ landed $name"

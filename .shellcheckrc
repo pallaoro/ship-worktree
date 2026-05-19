@@ -1,0 +1,3 @@
+shell=bash
+# We always source common.sh from a sibling lib/ directory.
+disable=SC1091
